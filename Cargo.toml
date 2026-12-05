@@ -1,0 +1,35 @@
+[package]
+name = "atlas-cramfs"
+version = "26.1.0-a"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+description = "Read cramfs images (both byte orders, any block size, explicit holes, the padded boot-sector form) and rebuild one with changes."
+repository = "https://github.com/05Narwhal/atlas-cramfs"
+documentation = "https://disk-atlas.julianloy.com/docs"
+readme = "README.md"
+keywords = ["cramfs", "filesystem", "embedded", "readonly", "parser"]
+categories = ["filesystem", "parser-implementations"]
+authors = ["Julian A. Loy"]
+
+[features]
+# The synthetic image builder and seed inputs, for crates that test against this one.
+test-util = []
+
+[dependencies]
+atlas-fs-core = { version = "26.0.3-a", path = "../atlas-fs-core" }
+# zlib: the one compression cramfs has (the same crate atlas-btrfs reads zlib with).
+miniz_oxide = "0.8"
+
+[lints.rust]
+unsafe_code = "forbid"
+unused_must_use = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+undocumented_unsafe_blocks = "deny"
