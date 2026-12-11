@@ -17,6 +17,9 @@ use crate::format::{
     SUPER_LEN, Super, corrupt, invalid, out_of_range,
 };
 
+/// The most nodes [`Cramfs::tree`] walks.
+const MAX_TREE_NODES: u32 = 4 << 20;
+
 /// The longest symbolic link target read.
 const MAX_LINK: u64 = 65_535;
 /// Block sizes tried when none is given, most common first.
@@ -308,16 +311,9 @@ impl CramFile {
         Ok(self.inner.order().u32(&b))
     }
 
-    /// Block `index`, decompressed.
-    pub(crate) fn block(&self, index: u64) -> Result<Arc<Vec<u8>>> {
-        if let Ok(guard) = self.cache.lock()
-            && let Some((i, data)) = guard.as_ref()
-            && *i == index
-        {
-            return Ok(Arc::clone(data));
-        }
-        let bs = u64::from(self.inner.block);
-        let want = self.size.saturating_sub(index.saturating_mul(bs)).min(bs);
+    /// Where block `index` is stored: its pointer, the image offset of its
+    /// pointer, and the span of its stored bytes.
+    fn span(&self, index: u64) -> Result<(u32, u64, u64, u64)> {
         let ptr = self.pointer(index)?;
         let at = self.ptrs.saturating_add(index.saturating_mul(4));
         if ptr & PTR_DIRECT != 0 {
@@ -339,6 +335,54 @@ impl CramFile {
                 self.inner.limit,
             ));
         }
+        Ok((ptr, at, start, end))
+    }
+
+    /// Block `index` as stored: the bytes, and whether they are stored
+    /// uncompressed. A hole has no bytes. The bytes are not decompressed, but
+    /// their length is checked as `block` checks it.
+    fn raw(&self, index: u64) -> Result<RawBlock> {
+        if index >= self.blocks {
+            return Err(Error::OutOfBounds {
+                offset: index,
+                len: 1,
+                size: self.blocks,
+            });
+        }
+        let bs = u64::from(self.inner.block);
+        let want = self.size.saturating_sub(index.saturating_mul(bs)).min(bs);
+        let (ptr, at, start, end) = self.span(index)?;
+        let clen = end.saturating_sub(start);
+        let uncompressed = ptr & PTR_UNCOMPRESSED != 0;
+        if clen == 0 {
+            return Ok(RawBlock {
+                uncompressed: false,
+                bytes: Vec::new(),
+            });
+        }
+        if uncompressed && clen != want {
+            return Err(invalid(at, "stored block length", clen));
+        }
+        if !uncompressed && clen > bs.saturating_mul(2).saturating_add(64) {
+            return Err(invalid(at, "compressed block length", clen));
+        }
+        Ok(RawBlock {
+            uncompressed,
+            bytes: self.inner.read(start, usize::try_from(clen).unwrap_or(0))?,
+        })
+    }
+
+    /// Block `index`, decompressed.
+    pub(crate) fn block(&self, index: u64) -> Result<Arc<Vec<u8>>> {
+        if let Ok(guard) = self.cache.lock()
+            && let Some((i, data)) = guard.as_ref()
+            && *i == index
+        {
+            return Ok(Arc::clone(data));
+        }
+        let bs = u64::from(self.inner.block);
+        let want = self.size.saturating_sub(index.saturating_mul(bs)).min(bs);
+        let (ptr, at, start, end) = self.span(index)?;
         let clen = end.saturating_sub(start);
         let want_len = usize::try_from(want).unwrap_or(0);
         let data = if clen == 0 {
@@ -416,7 +460,106 @@ impl BlockSource for CramFile {
     }
 }
 
+/// One block of a file as the image stores it.
+#[derive(Debug, Clone)]
+pub struct RawBlock {
+    /// Stored as it is, not deflated.
+    pub uncompressed: bool,
+    /// The stored bytes; empty for a hole.
+    pub bytes: Vec<u8>,
+}
+
+/// A file's data with access to its stored blocks, so [`crate::build`] can
+/// copy them into a new image without inflating and deflating them again.
+/// Reading it as a [`BlockSource`] gives the decompressed bytes.
+pub struct RawFile {
+    file: CramFile,
+}
+
+impl RawFile {
+    /// The block size of the image this file is in.
+    pub fn block_size(&self) -> u32 {
+        self.file.inner.block
+    }
+
+    /// The number of blocks.
+    pub fn block_count(&self) -> u64 {
+        self.file.blocks
+    }
+
+    /// Block `index` as stored.
+    pub fn raw_block(&self, index: u64) -> Result<RawBlock> {
+        self.file.raw(index)
+    }
+}
+
+impl BlockSource for RawFile {
+    fn len(&self) -> u64 {
+        self.file.len()
+    }
+
+    fn sector_size(&self) -> u32 {
+        512
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        self.file.read_at(offset, buf)
+    }
+}
+
 impl Cramfs {
+    /// The whole tree, ready to encode again. File data stays in the image
+    /// (nothing is read until [`crate::build::encode`] runs) and is copied
+    /// block by block as stored.
+    pub fn tree(&self) -> Result<crate::build::Node> {
+        let mut budget = MAX_TREE_NODES;
+        self.node_tree(self.inner.root(), "", 0, &mut budget)
+    }
+
+    fn node_tree(
+        &self,
+        at: u64,
+        name: &str,
+        depth: u32,
+        budget: &mut u32,
+    ) -> Result<crate::build::Node> {
+        use crate::build::{Content, Data, Node};
+        if depth > 256 {
+            return Err(invalid(at, "folder depth", u64::from(depth)));
+        }
+        // A folder that lists itself would otherwise be walked without end.
+        *budget = budget
+            .checked_sub(1)
+            .ok_or_else(|| invalid(at, "entries in the image", u64::from(MAX_TREE_NODES)))?;
+        let inode = self.inner.inode(at)?;
+        let content = if inode.is_dir() {
+            let mut kids = Vec::new();
+            let mut walk = self.inner.walk(at, &inode)?;
+            while let Some((child_at, _, child)) = self.inner.next(&mut walk)? {
+                if kids.len() >= 1 << 20 {
+                    return Err(invalid(at, "entries in a folder", 1 << 20));
+                }
+                kids.push(self.node_tree(child_at, &child, depth.saturating_add(1), budget)?);
+            }
+            Content::Dir(kids)
+        } else if inode.is_file() {
+            Content::File(Data::Raw(Arc::new(RawFile {
+                file: self.inner.data(at, &inode)?,
+            })))
+        } else if inode.is_link() {
+            Content::Link(self.link_target(at, &inode)?)
+        } else {
+            Content::Special { rdev: inode.size }
+        };
+        Ok(Node {
+            name: name.into(),
+            mode: inode.mode,
+            uid: u32::from(inode.uid),
+            gid: u32::from(inode.gid),
+            content,
+        })
+    }
+
     /// The block size in use.
     pub fn block_size(&self) -> u32 {
         self.inner.block

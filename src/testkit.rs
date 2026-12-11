@@ -137,3 +137,85 @@ pub fn fuzz_open(data: &[u8]) {
     }
     let _ = fs.verify_crc();
 }
+
+/// One line per node of a mounted image: kind, path, permission bits, size, link
+/// target or CRC-32. `None` when the walk cannot finish (an error, or too much).
+fn digest(fs: &crate::Cramfs) -> Option<Vec<String>> {
+    use std::fmt::Write as _;
+    let mut out = Vec::new();
+    let mut stack = vec![(fs.root(), String::new())];
+    while let Some((dir, rel)) = stack.pop() {
+        let mut stream = fs.read_dir(dir).ok()?;
+        let mut batch = DirBatch::new();
+        loop {
+            batch.clear();
+            let progress = stream.next_batch(&mut batch, 64).ok()?;
+            for e in batch.iter() {
+                if out.len() > 20_000 {
+                    return None;
+                }
+                let path = format!("{rel}/{}", e.name);
+                let meta = fs.metadata(e.node).ok()?;
+                let mode = meta.owner.map_or(0, |o| o.mode) & 0o7777;
+                let mut line = format!("{:?} {path} {mode:o}", e.kind);
+                match e.kind {
+                    NodeKind::Directory => stack.push((e.node, path)),
+                    NodeKind::Symlink => {
+                        let _ = write!(line, " {}", meta.link_target.unwrap_or_default());
+                    }
+                    NodeKind::File => {
+                        let src = fs.open(e.node, Stream::Data).ok()?;
+                        let mut buf = vec![0u8; usize::try_from(src.len()).ok()?];
+                        src.read_at(0, &mut buf).ok()?;
+                        let _ = write!(line, " {} {:08x}", buf.len(), crate::crc32(0, &buf));
+                    }
+                    NodeKind::Other => {}
+                }
+                out.push(line);
+            }
+            if !matches!(progress, DirProgress::More) {
+                break;
+            }
+        }
+    }
+    out.sort();
+    Some(out)
+}
+
+/// Mounts `data`; if it mounts and its tree fits, encodes the tree again with
+/// the image's own options (the stored blocks are copied) and with 8 KiB
+/// blocks (they are recompressed), and checks that each result reads exactly
+/// as the original. Never panics.
+pub fn fuzz_rebuild(data: &[u8]) {
+    let Ok(fs) = mount(Arc::new(MemSource::new(data.to_vec()))) else {
+        return;
+    };
+    let Ok(tree) = fs.tree() else { return };
+    let Some(before) = digest(&fs) else { return };
+    let own = Options {
+        order: fs.byte_order(),
+        block_size: fs.block_size(),
+        holes: fs.flags().has(crate::Flags::HOLES),
+        padded: fs.base() != 0,
+        name: fs.name().chars().take(15).collect(),
+        edition: 0,
+    };
+    for options in [
+        own.clone(),
+        Options {
+            block_size: 8192,
+            holes: !own.holes,
+            ..own
+        },
+    ] {
+        let mut out = Cursor::new(Vec::new());
+        if encode(&tree, &options, &mut out).is_err() {
+            continue;
+        }
+        let again = mount(Arc::new(MemSource::new(out.into_inner())))
+            .expect("an image this crate wrote does not mount");
+        assert!(again.verify_crc().unwrap_or(false), "rebuilt crc");
+        let after = digest(&again).expect("a rebuilt image does not read");
+        assert_eq!(before, after, "a rebuilt image reads differently");
+    }
+}

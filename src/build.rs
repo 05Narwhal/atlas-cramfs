@@ -18,8 +18,9 @@ use atlas_fs_core::io::block::BlockSource;
 
 use crate::format::{
     ByteOrder, Flags, INODE_LEN, Inode, MAGIC, MAX_FILE_SIZE, MAX_IMAGE_SIZE, MAX_NAME_LEN,
-    PADDED_AT, PTR_MASK, SIGNATURE, SUPER_LEN, crc32,
+    PADDED_AT, PTR_MASK, PTR_UNCOMPRESSED, SIGNATURE, SUPER_LEN, crc32,
 };
+use crate::read::RawFile;
 
 /// What a file's bytes are.
 #[derive(Clone)]
@@ -28,6 +29,9 @@ pub enum Data {
     Bytes(Arc<[u8]>),
     /// Bytes read from a source when the image is encoded.
     Source(Arc<dyn BlockSource>),
+    /// A file of a mounted cramfs image ([`crate::Cramfs::tree`]). Its stored
+    /// blocks are copied as they are when the block size is the same.
+    Raw(Arc<RawFile>),
 }
 
 impl Data {
@@ -35,6 +39,7 @@ impl Data {
         match self {
             Self::Bytes(b) => u64::try_from(b.len()).unwrap_or(u64::MAX),
             Self::Source(s) => s.len(),
+            Self::Raw(r) => r.len(),
         }
     }
 
@@ -53,6 +58,7 @@ impl Data {
                 Ok(())
             }
             Self::Source(s) => s.read_at(at, buf),
+            Self::Raw(r) => r.read_at(at, buf),
         }
     }
 }
@@ -332,19 +338,38 @@ pub fn encode<W: Read + Write + Seek>(root: &Node, options: &Options, out: &mut 
         let mut ptrs = Vec::with_capacity(usize::try_from(nblocks).unwrap_or(0).saturating_mul(4));
         let mut buf = vec![0u8; usize::try_from(bs).unwrap_or(4096)];
         for b in 0..nblocks {
-            let at = b.saturating_mul(bs);
-            let n = usize::try_from(size.saturating_sub(at).min(bs)).unwrap_or(0);
-            let chunk = buf.get_mut(..n).ok_or(Error::InvalidCursor)?;
-            data.read(at, chunk)?;
-            if !(options.holes && chunk.iter().all(|&x| x == 0)) {
-                let packed = miniz_oxide::deflate::compress_to_vec_zlib(chunk, 9);
-                out.write_all(&packed).map_err(io)?;
-                pos = pos.saturating_add(u64::try_from(packed.len()).unwrap_or(0));
+            let mut stored = false;
+            let mut copied = false;
+            if let Data::Raw(raw) = &data
+                && u64::from(raw.block_size()) == bs
+            {
+                let rb = raw.raw_block(b)?;
+                // A hole is kept only where the new image allows holes.
+                if !rb.bytes.is_empty() || options.holes {
+                    out.write_all(&rb.bytes).map_err(io)?;
+                    pos = pos.saturating_add(u64::try_from(rb.bytes.len()).unwrap_or(0));
+                    stored = rb.uncompressed;
+                    copied = true;
+                }
+            }
+            if !copied {
+                let at = b.saturating_mul(bs);
+                let n = usize::try_from(size.saturating_sub(at).min(bs)).unwrap_or(0);
+                let chunk = buf.get_mut(..n).ok_or(Error::InvalidCursor)?;
+                data.read(at, chunk)?;
+                if !(options.holes && chunk.iter().all(|&x| x == 0)) {
+                    let packed = miniz_oxide::deflate::compress_to_vec_zlib(chunk, 9);
+                    out.write_all(&packed).map_err(io)?;
+                    pos = pos.saturating_add(u64::try_from(packed.len()).unwrap_or(0));
+                }
             }
             if pos > MAX_IMAGE_SIZE {
                 return Err(refuse("a cramfs image is at most 256 MiB"));
             }
-            ptrs.extend_from_slice(&order.put32(u32::try_from(pos).unwrap_or(0) & PTR_MASK));
+            let flag = if stored { PTR_UNCOMPRESSED } else { 0 };
+            ptrs.extend_from_slice(
+                &order.put32((u32::try_from(pos).unwrap_or(0) & PTR_MASK) | flag),
+            );
         }
         out.seek(SeekFrom::Start(ptrs_at)).map_err(io)?;
         out.write_all(&ptrs).map_err(io)?;

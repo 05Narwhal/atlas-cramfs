@@ -49,4 +49,4 @@ pub mod testkit;
 mod tests;
 
 pub use format::{ByteOrder, Flags, MAX_FILE_SIZE, MAX_IMAGE_SIZE, MAX_NAME_LEN, crc32};
-pub use read::{Cramfs, MountOptions, mount, mount_with};
+pub use read::{Cramfs, MountOptions, RawBlock, RawFile, mount, mount_with};

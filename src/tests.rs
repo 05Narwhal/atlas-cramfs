@@ -304,3 +304,83 @@ fn write_fuzz_seeds() {
         std::fs::write(dir.join(name), bytes).unwrap();
     }
 }
+
+fn options_of(fs: &crate::Cramfs) -> crate::build::Options {
+    crate::build::Options {
+        order: fs.byte_order(),
+        block_size: fs.block_size(),
+        holes: fs.flags().has(crate::Flags::HOLES),
+        padded: fs.base() != 0,
+        name: fs.name().to_owned(),
+        edition: fs.fsid().1,
+    }
+}
+
+fn encode_tree(fs: &crate::Cramfs, options: &crate::build::Options) -> Vec<u8> {
+    let tree = fs.tree().unwrap();
+    let mut out = std::io::Cursor::new(Vec::new());
+    crate::build::encode(&tree, options, &mut out).unwrap();
+    out.into_inner()
+}
+
+fn manifest_of(bytes: Vec<u8>) -> String {
+    use atlas_fs_core::io::block::MemSource;
+    let fs = mount(Arc::new(MemSource::new(bytes))).unwrap();
+    assert!(fs.verify_crc().unwrap());
+    let mut out = String::new();
+    manifest(&fs, fs.root(), "", &mut out);
+    out
+}
+
+/// The tree of a mounted image encodes to an image that reads the same, with
+/// the stored blocks copied (same block size) or recompressed (another one).
+#[test]
+fn a_mounted_tree_encodes_again_unchanged() {
+    use crate::build::Options;
+    use crate::testkit::image;
+    use atlas_fs_core::io::block::MemSource;
+    for options in [
+        Options::default(),
+        Options {
+            holes: true,
+            ..Options::default()
+        },
+        Options {
+            order: ByteOrder::Big,
+            padded: true,
+            ..Options::default()
+        },
+    ] {
+        let bytes = image(&options);
+        let want = manifest_of(bytes.clone());
+        let fs = mount(Arc::new(MemSource::new(bytes.clone()))).unwrap();
+        let again = encode_tree(&fs, &options_of(&fs));
+        assert_eq!(manifest_of(again.clone()), want);
+        // Copying the stored blocks of an image made by the same encoder gives the same bytes.
+        assert_eq!(again, bytes);
+        // Another block size recompresses; holes off turns the holes into data.
+        let other = Options {
+            block_size: 8192,
+            holes: false,
+            ..options_of(&fs)
+        };
+        assert_eq!(manifest_of(encode_tree(&fs, &other)), want);
+    }
+}
+
+/// Every B0 image rebuilt without a change reads as the kernel shows the original.
+#[test]
+#[ignore = "needs the B0 images and manifests; writes the rebuilt images under b5/rebuild"]
+fn b0_images_rebuild_unchanged() {
+    let dir = testing_dir().join("b5/rebuild");
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in ["little", "host", "blk8k", "holes", "pad", "big"] {
+        let fs = mount(image(name).unwrap()).unwrap();
+        let bytes = encode_tree(&fs, &options_of(&fs));
+        std::fs::write(dir.join(format!("{name}.cramfs")), &bytes).unwrap();
+        let theirs =
+            std::fs::read_to_string(testing_dir().join(format!("b5/manifests/{name}.txt")))
+                .unwrap();
+        assert_eq!(manifest_of(bytes).trim_end(), theirs.trim_end(), "{name}");
+    }
+}
