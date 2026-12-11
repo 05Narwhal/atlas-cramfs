@@ -19,6 +19,25 @@ use crate::format::{
 
 /// The most nodes [`Cramfs::tree`] walks.
 const MAX_TREE_NODES: u32 = 4 << 20;
+/// The most bytes of names and link targets [`Cramfs::tree`] holds.
+const MAX_TREE_BYTES: u64 = 64 << 20;
+
+/// What `tree` may still spend, and the folders it has walked.
+struct TreeBudget {
+    nodes: u32,
+    bytes: u64,
+    folders: std::collections::HashSet<u64>,
+}
+
+impl TreeBudget {
+    fn spend(&mut self, at: u64, n: u64) -> Result<()> {
+        self.bytes = self
+            .bytes
+            .checked_sub(n)
+            .ok_or_else(|| invalid(at, "bytes of names and targets", MAX_TREE_BYTES))?;
+        Ok(())
+    }
+}
 
 /// The longest symbolic link target read.
 const MAX_LINK: u64 = 65_535;
@@ -512,7 +531,11 @@ impl Cramfs {
     /// (nothing is read until [`crate::build::encode`] runs) and is copied
     /// block by block as stored.
     pub fn tree(&self) -> Result<crate::build::Node> {
-        let mut budget = MAX_TREE_NODES;
+        let mut budget = TreeBudget {
+            nodes: MAX_TREE_NODES,
+            bytes: MAX_TREE_BYTES,
+            folders: std::collections::HashSet::new(),
+        };
         self.node_tree(self.inner.root(), "", 0, &mut budget)
     }
 
@@ -521,18 +544,24 @@ impl Cramfs {
         at: u64,
         name: &str,
         depth: u32,
-        budget: &mut u32,
+        budget: &mut TreeBudget,
     ) -> Result<crate::build::Node> {
         use crate::build::{Content, Data, Node};
         if depth > 256 {
             return Err(invalid(at, "folder depth", u64::from(depth)));
         }
         // A folder that lists itself would otherwise be walked without end.
-        *budget = budget
+        budget.nodes = budget
+            .nodes
             .checked_sub(1)
             .ok_or_else(|| invalid(at, "entries in the image", u64::from(MAX_TREE_NODES)))?;
+        budget.spend(at, name.len() as u64)?;
         let inode = self.inner.inode(at)?;
         let content = if inode.is_dir() {
+            // A folder has one name: its entries reached twice are a cycle or a shared subtree.
+            if inode.size > 0 && !budget.folders.insert(inode.offset) {
+                return Err(invalid(at, "folder listed twice", inode.offset));
+            }
             let mut kids = Vec::new();
             let mut walk = self.inner.walk(at, &inode)?;
             while let Some((child_at, _, child)) = self.inner.next(&mut walk)? {
@@ -547,6 +576,7 @@ impl Cramfs {
                 file: self.inner.data(at, &inode)?,
             })))
         } else if inode.is_link() {
+            budget.spend(at, u64::from(inode.size))?;
             Content::Link(self.link_target(at, &inode)?)
         } else {
             Content::Special { rdev: inode.size }
