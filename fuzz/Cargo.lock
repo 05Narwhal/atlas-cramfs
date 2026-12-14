@@ -16,7 +16,7 @@ checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
 name = "atlas-cramfs"
-version = "26.1.0-a"
+version = "26.1.1-a"
 dependencies = [
  "atlas-fs-core",
  "miniz_oxide",
