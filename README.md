@@ -28,3 +28,13 @@ Not supported (reported as an unsupported-feature error): images over 256 MiB wi
 Limits the encoder refuses: a file over 16 MiB, a name over 252 bytes, a user over 16 bits, a group over 8 bits, an image over 256 MiB. Linux itself mounts only images whose block size is its page size.
 
 Licence: GPL-3.0-or-later.
+
+## Install
+
+```toml
+[dependencies]
+atlas-cramfs = "26.1.0-a"
+```
+
+Versions follow `26.MAJOR.MINOR-STAGE`: the year, the major and minor version, and a stage letter (`a` alpha, `b` beta, `s` stable). Cargo treats a stage suffix as a pre-release, so name the version exactly as above.
+
