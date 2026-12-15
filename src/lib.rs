@@ -50,3 +50,6 @@ mod tests;
 
 pub use format::{ByteOrder, Flags, MAX_FILE_SIZE, MAX_IMAGE_SIZE, MAX_NAME_LEN, crc32};
 pub use read::{Cramfs, MountOptions, RawBlock, RawFile, mount, mount_with};
+
+mod capabilities;
+pub use capabilities::CAPABILITIES;

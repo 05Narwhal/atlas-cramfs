@@ -39,4 +39,29 @@ atlas-cramfs = "26.1.1-a"
 ```
 
 Versions follow `26.MAJOR.MINOR-STAGE`: the year, the major and minor version, and a stage letter (`a` alpha, `b` beta, `s` stable). Cargo treats a stage suffix as a pre-release, so name the version exactly as above.
+## Capabilities
 
+<!-- capabilities:cramfs -->
+**cramfs** (filesystem)
+
+| Feature | Read | Write |
+|---|---|---|
+| Browse | implemented: both byte orders, padded form | - |
+| Read data | implemented | - |
+| Compression | implemented | - |
+| Symbolic links | implemented | - |
+| Times, mode, owner | implemented: no timestamps: the format has none | - |
+| Journal | n/a | n/a |
+| Extended attributes | n/a | n/a |
+| Hard links | n/a | n/a |
+| Create | - | generated images (`release:SquashFS and cramfs rebuild`): the image is rebuilt whole and swapped in (Apply) |
+| Rename and move | - | generated images (`release:SquashFS and cramfs rebuild`) |
+| Remove | - | generated images (`release:SquashFS and cramfs rebuild`) |
+| Overwrite | - | generated images (`release:SquashFS and cramfs rebuild`) |
+| Crash safety | - | generated images (`release:SquashFS and cramfs rebuild`): cuts are sampled every 61st byte |
+| Verify after write | - | not supported: built in Y5 A2 |
+
+Limits and unsupported features:
+
+- Images over 256 MiB with shifted offsets and execute-in-place pointers are not read; the encoder refuses a file over 16 MiB and a name over 252 bytes.
+<!-- /capabilities:cramfs -->
