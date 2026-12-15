@@ -26,7 +26,7 @@ const CRAMFS_WRITE: &[Cell] = &[
     Cell::new(F::CrashSafety, L::GeneratedImages)
         .proof("release:SquashFS and cramfs rebuild")
         .note("cuts are sampled every 61st byte"),
-    Cell::new(F::VerifyAfterWrite, L::NotSupported).note("built in Y5 A2"),
+    Cell::new(F::VerifyAfterWrite, L::NotSupported).note("a copy into the pending overlay is not read back (it reads from its own source); verifying the rebuilt image is unit A6 of Y5 lane A"),
 ];
 
 /// What this crate reads and writes, per feature, and how each is known.

@@ -59,7 +59,7 @@ Versions follow `26.MAJOR.MINOR-STAGE`: the year, the major and minor version, a
 | Remove | - | generated images (`release:SquashFS and cramfs rebuild`) |
 | Overwrite | - | generated images (`release:SquashFS and cramfs rebuild`) |
 | Crash safety | - | generated images (`release:SquashFS and cramfs rebuild`): cuts are sampled every 61st byte |
-| Verify after write | - | not supported: built in Y5 A2 |
+| Verify after write | - | not supported: a copy into the pending overlay is not read back (it reads from its own source); verifying the rebuilt image is unit A6 of Y5 lane A |
 
 Limits and unsupported features:
 
