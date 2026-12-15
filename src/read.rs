@@ -735,6 +735,10 @@ impl DirStream for CramDir {
 }
 
 impl FileSystem for Cramfs {
+    fn capabilities(&self) -> Option<&'static atlas_fs_core::capability::Capabilities> {
+        crate::CAPABILITIES.first()
+    }
+
     fn info(&self) -> VolumeInfo {
         let mut info = VolumeInfo::new(if self.inner.sup.name.is_empty() {
             "cramfs"
