@@ -46,9 +46,9 @@ Versions follow `26.MAJOR.MINOR-STAGE`: the year, the major and minor version, a
 
 | Feature | Read | Write |
 |---|---|---|
-| Browse | implemented: both byte orders, padded form | - |
-| Read data | implemented | - |
-| Compression | implemented | - |
+| Browse | generated images (`doc:tools/y5/diff-check.sh`): mkfs.cramfs images (little-endian, no big file: the format stops at 16 MiB); both byte orders and the padded form are read, not differentially checked | - |
+| Read data | generated images (`doc:tools/y5/diff-check.sh`) | - |
+| Compression | generated images (`doc:tools/y5/diff-check.sh`) | - |
 | Symbolic links | implemented | - |
 | Times, mode, owner | implemented: no timestamps: the format has none | - |
 | Journal | n/a | n/a |

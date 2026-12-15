@@ -6,9 +6,9 @@
 use atlas_fs_core::capability::{Capabilities, Cell, Feature as F, Kind, Level as L};
 
 const CRAMFS_READ: &[Cell] = &[
-    Cell::new(F::Browse, L::Implemented).note("both byte orders, padded form"),
-    Cell::new(F::ReadData, L::Implemented),
-    Cell::new(F::Compression, L::Implemented),
+    Cell::new(F::Browse, L::GeneratedImages).proof("doc:tools/y5/diff-check.sh").note("mkfs.cramfs images (little-endian, no big file: the format stops at 16 MiB); both byte orders and the padded form are read, not differentially checked"),
+    Cell::new(F::ReadData, L::GeneratedImages).proof("doc:tools/y5/diff-check.sh"),
+    Cell::new(F::Compression, L::GeneratedImages).proof("doc:tools/y5/diff-check.sh"),
     Cell::new(F::SymLinks, L::Implemented),
     Cell::new(F::Metadata, L::Implemented).note("no timestamps: the format has none"),
     Cell::new(F::Journal, L::NotApplicable),
