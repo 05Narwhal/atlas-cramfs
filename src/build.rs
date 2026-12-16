@@ -502,7 +502,8 @@ impl Data {
         let mut buf = vec![0u8; usize::try_from(total.min(1 << 20)).unwrap_or(1 << 20)];
         let mut at = 0u64;
         while at < total {
-            let want = usize::try_from(total - at).map_or(buf.len(), |n| n.min(buf.len()));
+            let want =
+                usize::try_from(total.saturating_sub(at)).map_or(buf.len(), |n| n.min(buf.len()));
             let part = buf.get_mut(..want).ok_or(Error::OutOfBounds {
                 offset: at,
                 len: want as u64,
@@ -510,7 +511,7 @@ impl Data {
             })?;
             self.read(at, part)?;
             prints.update(part);
-            at += want as u64;
+            at = at.saturating_add(want as u64);
         }
         Ok(prints.finish())
     }
