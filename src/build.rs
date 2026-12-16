@@ -491,3 +491,109 @@ fn io(source: std::io::Error) -> Error {
         source,
     }
 }
+
+// ---- Reading an encoded image back (Y5 A6) ---------------------------------------------------------
+
+impl Data {
+    /// The length and a hash of the file's bytes, read in full in 1 MiB pieces.
+    pub fn fingerprint(&self) -> Result<atlas_fs_core::verify::Fingerprint> {
+        let total = self.len();
+        let mut prints = atlas_fs_core::verify::Fingerprinter::new();
+        let mut buf = vec![0u8; usize::try_from(total.min(1 << 20)).unwrap_or(1 << 20)];
+        let mut at = 0u64;
+        while at < total {
+            let want = usize::try_from(total - at).map_or(buf.len(), |n| n.min(buf.len()));
+            let part = buf.get_mut(..want).ok_or(Error::OutOfBounds {
+                offset: at,
+                len: want as u64,
+                size: total,
+            })?;
+            self.read(at, part)?;
+            prints.update(part);
+            at += want as u64;
+        }
+        Ok(prints.finish())
+    }
+}
+
+fn differs(path: &str, what: &str) -> Error {
+    Error::VerifyFailed {
+        name: if path.is_empty() {
+            "/".into()
+        } else {
+            path.into()
+        },
+        reason: format!("the rebuilt image differs: {what}").into(),
+    }
+}
+
+/// Checks that `written` (the tree read back from an image just encoded from `expected`) is
+/// `expected`: every name, kind, mode, owner and link target, and every file's length and bytes.
+/// The first difference is [`Error::VerifyFailed`] naming the path. A rebuild rewrites every inode,
+/// so every node is compared, not only the changed ones.
+pub fn verify_written(expected: &Node, written: &Node) -> Result<()> {
+    verify_node(expected, written, "")
+}
+
+fn verify_node(e: &Node, w: &Node, path: &str) -> Result<()> {
+    let special = matches!(e.content, Content::Special { .. });
+    let mask = if special { 0xffff } else { 0o7777 };
+    if (e.mode & mask) != (w.mode & mask) {
+        return Err(differs(
+            path,
+            &format!("mode {:o} was written, {:o} read back", e.mode, w.mode),
+        ));
+    }
+    if e.uid != w.uid || e.gid != w.gid {
+        return Err(differs(path, "the owner"));
+    }
+    match (&e.content, &w.content) {
+        (Content::File(a), Content::File(b)) => {
+            if a.len() != b.len() {
+                return Err(differs(
+                    path,
+                    &format!("{} bytes were written, {} read back", a.len(), b.len()),
+                ));
+            }
+            if a.fingerprint()? != b.fingerprint()? {
+                return Err(differs(
+                    path,
+                    "the bytes read back are not the bytes written",
+                ));
+            }
+        }
+        (Content::Link(a), Content::Link(b)) if a == b => {}
+        (Content::Special { rdev: a }, Content::Special { rdev: b }) if a == b => {}
+        (Content::Dir(a), Content::Dir(b)) => {
+            fn sorted(kids: &[Node]) -> Vec<&Node> {
+                let mut v: Vec<&Node> = kids.iter().collect();
+                v.sort_by(|x, y| x.name.cmp(&y.name));
+                v
+            }
+            let (a, b) = (sorted(a), sorted(b));
+            for pair in a.iter().zip(&b) {
+                let child = format!("{path}/{}", pair.0.name);
+                if pair.0.name != pair.1.name {
+                    return Err(differs(&child, "a different name was read back"));
+                }
+                verify_node(pair.0, pair.1, &child)?;
+            }
+            if a.len() != b.len() {
+                let longer = if a.len() > b.len() { &a } else { &b };
+                let name = longer
+                    .get(a.len().min(b.len()))
+                    .map_or("", |n| n.name.as_str());
+                return Err(differs(
+                    &format!("{path}/{name}"),
+                    if a.len() > b.len() {
+                        "it was not read back"
+                    } else {
+                        "it was not written"
+                    },
+                ));
+            }
+        }
+        _ => return Err(differs(path, "the kind of the entry")),
+    }
+    Ok(())
+}
