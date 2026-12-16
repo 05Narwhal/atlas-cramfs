@@ -555,7 +555,10 @@ fn verify_node(e: &Node, w: &Node, path: &str) -> Result<()> {
                     &format!("{} bytes were written, {} read back", a.len(), b.len()),
                 ));
             }
-            if a.fingerprint()? != b.fingerprint()? {
+            let fb = b
+                .fingerprint()
+                .map_err(|e| differs(path, &format!("it could not be read back: {e}")))?;
+            if a.fingerprint()? != fb {
                 return Err(differs(
                     path,
                     "the bytes read back are not the bytes written",
