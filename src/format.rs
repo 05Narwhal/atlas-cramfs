@@ -27,7 +27,10 @@ pub(crate) const PTR_MASK: u32 = (1 << 30) - 1;
 
 /// Superblock feature flags.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Flags(pub u32);
+pub struct Flags(
+    /// The bits as the superblock stores them; the constants of this type name them.
+    pub u32,
+);
 
 impl Flags {
     /// Version 2 of the format (the `fsid` block is valid).

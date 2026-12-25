@@ -12,7 +12,11 @@
 //!
 //! Every length, offset and count read from the image is validated before use;
 //! the readers return errors and never panic.
-
+//!
+//! [`Cramfs`] reads an image as an `atlas-fs-core`
+//! [`FileSystem`](atlas_fs_core::fs::FileSystem); [`build`] encodes a new one. The guide
+//! below covers each topic.
+#![doc = include_str!("../docs/guide.md")]
 #![forbid(unsafe_code)]
 #![warn(
     clippy::arithmetic_side_effects,
